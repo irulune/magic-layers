@@ -24,9 +24,11 @@ h3{margin:14px 0 4px;font-size:14px}#st{color:var(--mut);margin:8px 0;min-height
 </style></head><body>
 <header><h1>✨ Magic Layers</h1><p>Drop in a flat image and get editable, movable layers.</p></header>
 <main>
-<section><div id="stage"><p>Upload an image or try the sample.<br>Works best on posters, logos and flat graphics.</p></div></section>
+<section><div id="stage"><p>Upload an image or try the sample.<br>Colour split suits flat graphics; Smart detect finds text and objects.</p></div></section>
 <aside>
 <div class="row"><label class="up">Upload image<input id="f" type="file" accept="image/*" hidden></label><button id="smp">Try sample</button></div>
+<div class="row"><button id="ai" class="pri">✨ Smart detect (text + objects)</button></div>
+<div class="row"><label><input type="checkbox" id="ot" checked> Text</label><label><input type="checkbox" id="ob" checked> Objects</label></div>
 <label class="k">Detail <input id="k" type="range" min="3" max="10" value="6"><span id="kv">6</span></label>
 <ul id="ls"></ul>
 <div class="row"><button id="png">Export PNG</button><button id="zip">Layers ZIP</button><button id="save" class="pri">Save to cloud</button></div>
@@ -93,5 +95,50 @@ $('#save').onclick=async()=>{if(!layers.length)return;status('Saving to Supabase
  const{error}=await sb.from('magic_projects').insert({id,name:base,layers:{W,H,items}});if(error)throw error;status('Saved ✓');recent()}catch(e){status('Save failed: '+(e.message||e))}};
 async function recent(){const{data}=await sb.from('magic_projects').select('id,name,created_at,layers').order('created_at',{ascending:false}).limit(8);const ul=$('#rc');ul.replaceChildren();(data||[]).forEach(p=>{const li=document.createElement('li');li.textContent=p.name+' · '+new Date(p.created_at).toLocaleDateString();li.onclick=()=>openProject(p);ul.append(li)})}
 async function openProject(p){status('Opening…');try{W=p.layers.W;H=p.layers.H;base=p.name;layers=await Promise.all(p.layers.items.map(async it=>{const im=new Image();im.crossOrigin='anonymous';im.src=sb.storage.from(B).getPublicUrl(it.path).data.publicUrl;await im.decode();const cv=document.createElement('canvas');cv.width=it.w;cv.height=it.h;cv.getContext('2d',{willReadFrequently:true}).drawImage(im,0,0);return{...it,cv}}));sel=null;render();status('Opened '+p.name)}catch(e){status('Open failed: '+e.message)}}
+let seg;
+const need=u=>new Promise((ok,no)=>{if(need[u])return ok();const s=document.createElement('script');s.src=u;s.onload=()=>{need[u]=1;ok()};s.onerror=()=>no(new Error('Could not load '+u));document.head.append(s)});
+function fillHoles(d,own,N){const o=new Uint8ClampedArray(d),kn=new Uint8Array(N);for(let i=0;i<N;i++)kn[i]=own[i]<0?1:0;
+ const cp=(i,j)=>{if(!kn[i]&&kn[j]){o[i*4]=o[j*4];o[i*4+1]=o[j*4+1];o[i*4+2]=o[j*4+2];kn[i]=1}};
+ for(let y=0;y<H;y++){for(let x=1;x<W;x++)cp(y*W+x,y*W+x-1);for(let x=W-2;x>=0;x--)cp(y*W+x,y*W+x+1)}
+ for(let x=0;x<W;x++){for(let y=1;y<H;y++)cp(y*W+x,(y-1)*W+x);for(let y=H-2;y>=0;y--)cp(y*W+x,(y+1)*W+x)}
+ return o}
+$('#ai').onclick=()=>{if(!src)return status('Upload an image or try the sample first.');smart()};
+async function smart(){
+ try{
+  const s=Math.min(1,1024/Math.max(src.width,src.height));W=Math.round(src.width*s);H=Math.round(src.height*s);
+  const c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(src,0,0,W,H);
+  const d=x.getImageData(0,0,W,H).data,N=W*H,own=new Int16Array(N).fill(-1),G=[];let nt=0,no=0;
+  if($('#ot').checked){
+   status('Loading text recognizer…');await need('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+   const{data}=await Tesseract.recognize(c,'eng',{logger:m=>m.status&&status('Text: '+m.status+' '+Math.round((m.progress||0)*100)+'%')});
+   const lines=data.lines||(data.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines));
+   for(const ln of lines){const t=ln.text.trim();if(t.length<2||ln.confidence<60||!/[A-Za-z0-9]/.test(t))continue;
+    const b=ln.bbox,x0=Math.max(0,b.x0-2),y0=Math.max(0,b.y0-2),x1=Math.min(W-1,b.x1+2),y1=Math.min(H-1,b.y1+2),hist={};
+    const bump=(px,py)=>{const j=(py*W+px)*4,k=(d[j]>>4)+','+(d[j+1]>>4)+','+(d[j+2]>>4),h=hist[k]||(hist[k]={n:0,r:0,g:0,b:0});h.n++;h.r+=d[j];h.g+=d[j+1];h.b+=d[j+2]};
+    for(let px=x0;px<=x1;px++){bump(px,y0);bump(px,y1)}for(let py=y0;py<=y1;py++){bump(x0,py);bump(x1,py)}
+    const top=Object.values(hist).sort((a,b)=>b.n-a.n)[0],cr=top.r/top.n,cg=top.g/top.n,cb=top.b/top.n,id=G.length;
+    G.push({name:'Text: '+t.slice(0,24),text:1});
+    for(let py=y0;py<=y1;py++)for(let px=x0;px<=x1;px++){const i=py*W+px,j=i*4;if(own[i]>=0)continue;const a=d[j]-cr,e=d[j+1]-cg,f=d[j+2]-cb;if(a*a+e*e+f*f>1600)own[i]=id}}}
+  if($('#ob').checked){
+   status('Loading object model (first run downloads ~40 MB)…');
+   const{pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');
+   if(!seg)seg=await pipeline('image-segmentation','Xenova/detr-resnet-50-panoptic',{progress_callback:p=>p.status==='progress'&&status('Model: '+Math.round(p.progress)+'%')});
+   status('Finding objects…');const res=await seg(c.toDataURL('image/jpeg',0.92));
+   const objs=res.filter(r=>r.score==null||r.score>=0.5).map(r=>{let a=0;for(let i=0;i<r.mask.data.length;i++)if(r.mask.data[i]>127)a++;return{r,a}}).filter(o=>o.a>r2(N)).sort((p,q)=>p.a-q.a).slice(-12);
+   for(const{r}of objs){const m=r.mask,id=G.length;G.push({name:(r.label||'object').replace(/-(other-)?merged$/,'').replace(/-/g,' ')});
+    for(let py=0;py<H;py++){const my=Math.min(m.height-1,(py*m.height/H)|0);for(let px=0;px<W;px++){const i=py*W+px;if(own[i]>=0)continue;if(m.data[my*m.width+Math.min(m.width-1,(px*m.width/W)|0)]>127)own[i]=id}}}}
+  const bx=G.map(()=>({x0:W,y0:H,x1:-1,y1:-1,a:0}));
+  for(let i=0;i<N;i++){const o=own[i];if(o<0)continue;const b=bx[o],px=i%W,py=(i/W)|0;b.a++;if(px<b.x0)b.x0=px;if(px>b.x1)b.x1=px;if(py<b.y0)b.y0=py;if(py>b.y1)b.y1=py}
+  for(let i=0;i<N;i++){const o=own[i];if(o>=0&&bx[o].a<10)own[i]=-1}
+  const bgv=document.createElement('canvas');bgv.width=W;bgv.height=H;bgv.getContext('2d',{willReadFrequently:true}).putImageData(new ImageData(fillHoles(d,own,N),W,H),0,0);
+  const out=[{name:'Background',x:0,y:0,w:W,h:H,cv:bgv,vis:true}],seen={};
+  for(let gi=G.length-1;gi>=0;gi--){const b=bx[gi];if(b.a<10)continue;const w=b.x1-b.x0+1,h=b.y1-b.y0+1,cv=document.createElement('canvas');cv.width=w;cv.height=h;const cx=cv.getContext('2d',{willReadFrequently:true}),im=cx.createImageData(w,h);
+   for(let py=b.y0;py<=b.y1;py++)for(let px=b.x0;px<=b.x1;px++){const i=py*W+px;if(own[i]!==gi)continue;const j=i*4,k=((py-b.y0)*w+(px-b.x0))*4;im.data[k]=d[j];im.data[k+1]=d[j+1];im.data[k+2]=d[j+2];im.data[k+3]=255}
+   cx.putImageData(im,0,0);let nm=G[gi].name;seen[nm]=(seen[nm]||0)+1;if(seen[nm]>1)nm+=' '+seen[nm];if(G[gi].text)nt++;else no++;
+   out.push({name:nm,x:b.x0,y:b.y0,w,h,cv,vis:true})}
+  layers=out;sel=null;render();
+  status(out.length>1?'Found '+nt+' text and '+no+' object layers. Tap a shape to select, drag to move.':'Nothing detected. Try the colour split instead.')
+ }catch(e){status('Smart detect failed: '+(e.message||e))}}
+const r2=N=>N*0.002;
 recent();
 </script></body></html>
